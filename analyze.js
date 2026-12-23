@@ -666,6 +666,70 @@ function compileCustomRules(customRules) {
 }
 
 /**
+ * 残句：一句话里只有名词堆叠，没有谓语。
+ *
+ * 这是「句子写完整」那条契约的可检查部分。判据是保守的：
+ * 只看正文里的独立句子，长度 4 到 16 个汉字，且整句不出现任何
+ * 动词、判断词、否定词或形容词。标题、列表、表格、掩码区域、
+ * 带冒号的提示语都不看，避免把「装之前」这类标签当成残句。
+ *
+ * @param {string} masked - 掩码文本
+ * @param {number[]} starts - 每行起始下标
+ * @returns {object[]} 命中列表
+ */
+const FRAGMENT_PREDICATE =
+  /[是有在了解把被让使能会要可需得做说讲看想用写读改跑去到给对跟比成为变加减增降算测验查找拿放开闭关传发进出回过起停等叫称属含带配靠按从越更最很太挺蛮不没别应须必或而但却就才只都也又再还已曾正将调保留分治修建立删移添输支生认默依运执安启连请结包提处存检供求返果装配置动入创默认支持生成输出输入保存创建删除检查修改提供请求返回结果安装配启动]/
+
+function fragmentHits(masked, starts) {
+  const out = []
+  const lines = masked.split('\n')
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    const t = line.trim()
+    if (!t) continue
+    if (/^#{1,6}[ \t]/.test(t)) continue
+    if (/^[一二三四五六七八九十百]+[、.．]/.test(t)) continue
+    if (/^[（(][一二三四五六七八九十百]+[）)]/.test(t)) continue
+    if (/^[-*+]\s|^\d+[.)、]\s?/.test(t)) continue
+    if (/^[|>]/.test(t)) continue
+    if (/^```|^~~~/.test(t)) continue
+    if (/^[-=]{3,}/.test(t)) continue
+    if (/\u00A0/.test(t)) continue
+    if (/\s{3,}/.test(t)) continue
+    // 整行加粗的短标签（如「**扫一份文件**」）是排版标记，不是句子
+    if (/^\*\*[^*]+\*\*[:：]?$/.test(t)) continue
+
+    const re = /[^。！？]+[。！？]?/g
+    let match = re.exec(line)
+    while (match !== null) {
+      const sentence = match[0].trim()
+      if (sentence && !/[：:，,、]$/.test(sentence)) {
+        const han = [...sentence].filter(ch => /[\u4e00-\u9fa5]/.test(ch)).length
+        if (han >= 4 && han <= 16 && !FRAGMENT_PREDICATE.test(sentence)) {
+          const index = starts[i] + match.index + match[0].indexOf(sentence)
+          const { line: lineNo, col } = locate(starts, index)
+          out.push({
+            rule: 'fragment-sentence',
+            group: '残句',
+            severity: 1,
+            line: lineNo,
+            col,
+            index,
+            match: sentence,
+            excerpt: excerptAt(masked, index, sentence.length),
+            advice: '这句没有谓语，读起来像电报。补上主语、谓语和宾语，该交代的定语和状语不要省。',
+          })
+        }
+      }
+      if (re.lastIndex === match.index) re.lastIndex += 1
+      match = re.exec(line)
+    }
+  }
+  return out
+}
+
+/**
  * 扫描一段文本。
  *
  * @param {string} text - 待扫描文本
@@ -727,6 +791,8 @@ export function analyze(text, options = {}) {
       }
     }
 
+    hits.sort((a, b) => a.index - b.index)
+    hits.push(...fragmentHits(masked, starts))
     hits.sort((a, b) => a.index - b.index)
     const stats = computeStats(masked, codeChars)
     const weighted = hits.reduce((sum, hit) => sum + (WEIGHT[hit.severity] ?? 1), 0)
