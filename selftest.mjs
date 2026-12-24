@@ -5,7 +5,7 @@
  *   node selftest.mjs
  */
 
-import { analyze, auditStructure } from './analyze.js'
+import { analyze, auditStructure, maskText } from './analyze.js'
 import { auditTypography, fixTypography } from './typography.js'
 import { PARTS, lookup } from './rules.js'
 import { STYLE_PROMPT } from './prompt.js'
@@ -318,6 +318,9 @@ const checks = [
   ['中文句里英文开头不误报', (auditTypography('Redis，是一个内存数据库。').counts['en-punct-cjk'] ?? 0) === 0],
   ['整句英文用中文标点仍报', (auditTypography('restart the service。').counts['en-punct-cjk'] ?? 0) === 1],
   ['缩写单独成句不算英文句', (auditTypography('MIT。').counts['en-punct-cjk'] ?? 0) === 0],
+  ['署名行的格式空格不报', (analyze('负责人：张广轩　　指导教师：隋林宁').typography.total ?? 0) === 0],
+  ['署名行被掩码保护', maskText('作者：张三').masked.includes('\u00A0') === true],
+  ['普通句子不当署名行', maskText('结论：这个方案不可行。').masked.includes('\u00A0') === false],
   ['名词堆叠的残句被抓住', (analyze('系统架构。').hits.some(h => h.group === '残句')) === true],
   ['完整句不报残句', (analyze('插件有三面挂载，每一面都可以在配置里单独关闭。').hits.some(h => h.group === '残句')) === false],
   ['带冒号的提示语不报残句', (analyze('装之前：').hits.some(h => h.group === '残句')) === false],

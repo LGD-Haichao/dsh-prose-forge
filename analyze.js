@@ -340,6 +340,22 @@ export function maskText(text) {
     paint(match.index, match.index + match[0].length, false)
   }
 
+  // 署名行：负责人：张广轩　　指导教师：隋林宁 这种身份信息是文档格式的一部分，
+  // 不按散文处理。整行跳过，连排版产生的空格也保留原样。
+  const ROLE_LABEL = '负责人|指导教师|指导老师|作者|姓名|学号|班级|学院|学校|专业|年级|部门|单位|职务|职称|日期|时间|电话|邮箱|地址|签名'
+  const rolePart = new RegExp(`^(?:${ROLE_LABEL})[ \\t]*[：:]\\S+$`)
+  let roleLineStart = 0
+  for (const roleLine of text.split('\n')) {
+    const trimmed = roleLine.trim()
+    if (trimmed && /[：:]/.test(trimmed)) {
+      const parts = trimmed.split(/[ \t\u3000]+/).filter(Boolean)
+      if (parts.length > 0 && parts.every(part => rolePart.test(part))) {
+        paint(roleLineStart, roleLineStart + roleLine.length, false)
+      }
+    }
+    roleLineStart += roleLine.length + 1
+  }
+
   // 短引文：只掩引号里面的内容，引号本身留着，好让排版规则继续判断引号用法。
   for (const match of text.matchAll(/[“「『]([^”」』\n]{1,20})[”」』]/g)) {
     const innerStart = match.index + 1
