@@ -340,6 +340,43 @@ export function maskText(text) {
     paint(match.index, match.index + match[0].length, false)
   }
 
+  // 图表题注：图 1 系统架构、表1 参数说明。题注里的编号与汉字之间常有空格，
+  // 句子也只是短语，既不是排版错误也不是残句，整行跳过。
+  // 判断时要求行内没有句末标点，避免把正文里「表1显示了结果」这种句子一起掩掉。
+  const lineStarts = [0]
+  for (const line of text.split('\n')) {
+    lineStarts.push(lineStarts[lineStarts.length - 1] + line.length + 1)
+  }
+  const lines = text.split('\n')
+  for (let i = 0; i < lines.length; i += 1) {
+    const t = lines[i].trim()
+    if (!t) continue
+    if (/^(?:图|表)\s*\d+(?:[-—.．]\d+)*(?:\s|：|:|、)/.test(t) && !/[。！？]/.test(t)) {
+      paint(lineStarts[i], lineStarts[i] + lines[i].length, false)
+    }
+  }
+
+  // 参考文献整节不扫：条目是作者、书名、卷期和页码，不是散文。
+  // 从标题行扫到下一个井号标题或文件末尾。
+  let refStart = -1
+  for (let i = 0; i < lines.length; i += 1) {
+    const t = lines[i].trim()
+    if (/^(?:#{1,6}\s*)?(?:[一二三四五六七八九十]+[、.．]\s*)?(?:参考文献|references)\s*[:：]?$/i.test(t)) {
+      refStart = i
+      break
+    }
+  }
+  if (refStart >= 0) {
+    let refEnd = text.length
+    for (let i = refStart + 1; i < lines.length; i += 1) {
+      if (/^#{1,6}[ \t]/.test(lines[i].trim())) {
+        refEnd = lineStarts[i]
+        break
+      }
+    }
+    paint(lineStarts[refStart], refEnd, false)
+  }
+
   // 署名行：负责人：张广轩　　指导教师：隋林宁 这种身份信息是文档格式的一部分，
   // 不按散文处理。整行跳过，连排版产生的空格也保留原样。
   const ROLE_LABEL = '负责人|指导教师|指导老师|作者|姓名|学号|班级|学院|学校|专业|年级|部门|单位|职务|职称|日期|时间|电话|邮箱|地址|签名'
@@ -681,6 +718,26 @@ function compileCustomRules(customRules) {
   return { rules, invalid }
 }
 
+/** 标题行：井号、setext、中文序号、阿拉伯序号、第X章、常见短标题、整行加粗。 */
+function headingLineIndexes(masked) {
+  const lines = masked.split('\n')
+  const set = new Set()
+  for (let i = 0; i < lines.length; i += 1) {
+    const t = lines[i].trim()
+    if (!t) continue
+    if (/^#{1,6}[ \t]/.test(t)) set.add(i)
+    else if (/^[一二三四五六七八九十百]+[、.．]/.test(t)) set.add(i)
+    else if (/^[（(][一二三四五六七八九十百]+[）)]/.test(t)) set.add(i)
+    else if (/^\d+(?:\.\d+)*[、.．]?[ \t]+\S/.test(t)) set.add(i)
+    else if (/^第[一二三四五六七八九十百\d]+[章节篇部分][\s：:、]/.test(t)) set.add(i)
+    else if (/^(?:摘要|关键词|关键字|参考文献|致谢|附录|目录|Abstract|Key\s*words?|References)\s*[:：]?$/i.test(t)) set.add(i)
+    else if (/^\*\*[^*]+\*\*[：:]?$/.test(t)) set.add(i)
+    const next = lines[i + 1] ? lines[i + 1].trim() : ''
+    if (/^[=-]{3,}$/.test(next)) set.add(i)
+  }
+  return set
+}
+
 /**
  * 残句：一句话里只有名词堆叠，没有谓语。
  *
@@ -699,11 +756,13 @@ const FRAGMENT_PREDICATE =
 function fragmentHits(masked, starts) {
   const out = []
   const lines = masked.split('\n')
+  const headingSet = headingLineIndexes(masked)
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]
     const t = line.trim()
     if (!t) continue
+    if (headingSet.has(i)) continue
     if (/^#{1,6}[ \t]/.test(t)) continue
     if (/^[一二三四五六七八九十百]+[、.．]/.test(t)) continue
     if (/^[（(][一二三四五六七八九十百]+[）)]/.test(t)) continue
@@ -807,10 +866,20 @@ export function analyze(text, options = {}) {
       }
     }
 
+    // 标题行不是句子：残句、排版都不查，只有「标题八股」这条专门为标题写的规则保留。
+    const headingSet = headingLineIndexes(masked)
+    for (let i = hits.length - 1; i >= 0; i -= 1) {
+      if (hits[i].rule !== 'heading-cliche' && headingSet.has(hits[i].line - 1)) hits.splice(i, 1)
+    }
+
     hits.sort((a, b) => a.index - b.index)
     hits.push(...fragmentHits(masked, starts))
     hits.sort((a, b) => a.index - b.index)
     const stats = computeStats(masked, codeChars)
+    // 排版体检也跳过标题行，长度保持相同，所以行列号不受影响。
+    const headingLines = masked.split('\n')
+    for (const idx of headingSet) headingLines[idx] = '\u00A0'.repeat(headingLines[idx].length)
+    const headingMasked = headingLines.join('\n')
     const weighted = hits.reduce((sum, hit) => sum + (WEIGHT[hit.severity] ?? 1), 0)
     const score = stats.units > 0 ? Math.round((weighted / stats.units) * 300 * 10) / 10 : 0
     // 命中不足3处时把判定压到「基本干净」为止。
@@ -838,7 +907,7 @@ export function analyze(text, options = {}) {
       hits: kept.map(({ index: _index, rule: _rule, ...rest }) => rest),
       stats,
       notes: structuralNotes(stats, mode),
-      typography: auditTypography(masked, { skip: options.typographySkip }),
+      typography: auditTypography(headingMasked, { skip: options.typographySkip }),
       ...(custom.invalid.length > 0 ? { invalidRules: custom.invalid } : {}),
     }
   } catch (error) {
